@@ -6,12 +6,12 @@ use crate::ai::{
     AskAiResponse, PathInspectionContext,
 };
 use crate::models::{
-    CleanReport, CleanRequest, DevScanReport, DiskOverview, ExplorerReport, RecentGrowthReport,
-    SafetyLevel, SmartScanReport,
+    CleanReport, CleanRequest, DevScanReport, DiskOverview, ExplorerReport, LargeItemsReport,
+    RecentGrowthReport, SafetyLevel, SmartScanReport,
 };
 use crate::platform::current_platform;
 use crate::safety::clean_paths;
-use crate::scanner::{scan_directory_children, scan_recent_growth};
+use crate::scanner::{scan_directory_children, scan_large_items, scan_recent_growth};
 
 #[tauri::command]
 pub async fn get_disk_overview() -> Result<DiskOverview, String> {
@@ -132,4 +132,21 @@ pub async fn inspect_path_for_ai(path: String) -> Result<PathInspectionContext, 
 #[tauri::command]
 pub async fn ask_ai_about_path(request: AskAiRequest) -> Result<AskAiResponse, String> {
     ai_ask_path(request).await
+}
+
+#[tauri::command]
+pub async fn scan_large_files_and_dirs(
+    min_size_mb: u64,
+    root_path: Option<String>,
+) -> Result<LargeItemsReport, String> {
+    tokio::task::spawn_blocking(move || {
+        let root = match root_path {
+            Some(p) if !p.trim().is_empty() => PathBuf::from(p),
+            _ => dirs::home_dir().ok_or_else(|| "无法定位用户主目录".to_string())?,
+        };
+        let min_bytes = min_size_mb.max(10).saturating_mul(1024 * 1024);
+        scan_large_items(&root, min_bytes)
+    })
+    .await
+    .map_err(|e| format!("大文件扫描异常: {}", e))?
 }

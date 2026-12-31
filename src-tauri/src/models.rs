@@ -181,3 +181,41 @@ pub struct CleanReport {
     pub failed: usize,
     pub results: Vec<CleanItemResult>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LargeFileEntry {
+    pub name: String,
+    pub path: String,
+    pub parent_dir: String,
+    pub size_bytes: u64,
+    pub modified_at_epoch: u64,
+    pub extension: String,
+    pub file_category: String,
+    pub protected: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LargeDirEntry {
+    pub name: String,
+    pub path: String,
+    pub parent_dir: String,
+    pub size_bytes: u64,
+    pub file_count: u64,
+    pub modified_at_epoch: u64,
+    pub depth: usize,
+    pub protected: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LargeItemsReport {
+    pub root_path: String,
+    pub min_size_bytes: u64,
+    pub large_files: Vec<LargeFileEntry>,
+    pub large_dirs: Vec<LargeDirEntry>,
+    pub total_large_files_bytes: u64,
+    pub total_scanned_files: u64,
+    pub duration_ms: u64,
+}

@@ -1,6 +1,6 @@
 export type SafetyLevel = "safe" | "caution" | "warning";
 export type DeleteMode = "trash" | "permanent";
-export type NavTab = "overview" | "smart" | "dev" | "explorer" | "recent";
+export type NavTab = "overview" | "smart" | "dev" | "large" | "explorer" | "recent";
 
 export interface VolumeInfo {
   name: string;
@@ -171,4 +171,36 @@ export interface AiConfig {
 export interface AskAiResponse {
   reply: string;
   model: string;
+}
+
+export interface LargeFileEntry {
+  name: string;
+  path: string;
+  parentDir: string;
+  sizeBytes: number;
+  modifiedAtEpoch: number;
+  extension: string;
+  fileCategory: string;
+  protected: boolean;
+}
+
+export interface LargeDirEntry {
+  name: string;
+  path: string;
+  parentDir: string;
+  sizeBytes: number;
+  fileCount: number;
+  modifiedAtEpoch: number;
+  depth: number;
+  protected: boolean;
+}
+
+export interface LargeItemsReport {
+  rootPath: string;
+  minSizeBytes: number;
+  largeFiles: LargeFileEntry[];
+  largeDirs: LargeDirEntry[];
+  totalLargeFilesBytes: number;
+  totalScannedFiles: number;
+  durationMs: number;
 }

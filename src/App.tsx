@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import {
   Activity,
   Bot,
+  FileSearch,
   FolderTree,
   HardDrive,
   Moon,
@@ -16,6 +17,7 @@ import {
   revealInFinder,
   scanDevClean,
   scanExplorerDir,
+  scanLargeFilesAndDirs,
   scanRecentDiskGrowth,
   scanSmartClean,
 } from "./api";
@@ -36,6 +38,7 @@ import type {
   DevScanReport,
   DiskOverview,
   ExplorerReport,
+  LargeItemsReport,
   NavTab,
   RecentGrowthReport,
   SmartScanReport,
@@ -43,6 +46,7 @@ import type {
 import { formatBytes } from "./utils/format";
 import { DevCleanView } from "./views/DevCleanView";
 import { ExplorerView } from "./views/ExplorerView";
+import { LargeFilesView } from "./views/LargeFilesView";
 import { OverviewView } from "./views/OverviewView";
 import { RecentGrowthView } from "./views/RecentGrowthView";
 import { SmartCleanView } from "./views/SmartCleanView";
@@ -51,6 +55,7 @@ const NAV_ITEMS: { id: NavTab; label: string; icon: typeof HardDrive }[] = [
   { id: "overview", label: "磁盘全景", icon: HardDrive },
   { id: "smart", label: "智能清理", icon: Sparkles },
   { id: "dev", label: "开发者专项", icon: Wrench },
+  { id: "large", label: "大文件查找", icon: FileSearch },
   { id: "explorer", label: "空间透视", icon: FolderTree },
   { id: "recent", label: "暴涨追踪", icon: Activity },
 ];
@@ -71,6 +76,11 @@ export default function App() {
   const [devReport, setDevReport] = useState<DevScanReport | null>(null);
   const [devLoading, setDevLoading] = useState(false);
   const [customDevRoots, setCustomDevRoots] = useState<string[]>([]);
+
+  const [largeReport, setLargeReport] = useState<LargeItemsReport | null>(null);
+  const [largeLoading, setLargeLoading] = useState(false);
+  const [largeMinMb, setLargeMinMb] = useState(250);
+  const [largeRootPath, setLargeRootPath] = useState<string | undefined>(undefined);
 
   const [explorerReport, setExplorerReport] = useState<ExplorerReport | null>(null);
   const [explorerLoading, setExplorerLoading] = useState(false);
@@ -213,6 +223,26 @@ export default function App() {
     [recentHours, recentMinMb, showToast]
   );
 
+  const runLargeScan = useCallback(
+    async (minMbOverride?: number, rootOverride?: string | null) => {
+      setLargeLoading(true);
+      try {
+        const effectiveRoot =
+          rootOverride === null ? undefined : rootOverride ?? largeRootPath;
+        const data = await scanLargeFilesAndDirs(
+          minMbOverride ?? largeMinMb,
+          effectiveRoot
+        );
+        setLargeReport(data);
+      } catch (err) {
+        showToast(`大文件扫描失败: ${String(err)}`);
+      } finally {
+        setLargeLoading(false);
+      }
+    },
+    [largeMinMb, largeRootPath, showToast]
+  );
+
   // Initial disk overview load
   useEffect(() => {
     refreshOverview();
@@ -225,6 +255,8 @@ export default function App() {
       runSmartScan();
     } else if (tab === "dev" && !devReport && !devLoading) {
       runDevScan();
+    } else if (tab === "large" && !largeReport && !largeLoading) {
+      runLargeScan();
     } else if (tab === "explorer" && !explorerReport && !explorerLoading) {
       runExplorerScan();
     } else if (tab === "recent" && !recentReport && !recentLoading) {
@@ -258,6 +290,7 @@ export default function App() {
       refreshOverview();
       if (activeTab === "smart") runSmartScan();
       if (activeTab === "dev") runDevScan();
+      if (activeTab === "large") runLargeScan();
       if (activeTab === "explorer" && explorerReport) {
         runExplorerScan(explorerReport.currentPath);
       }
@@ -282,6 +315,14 @@ export default function App() {
     const dir = await pickDirectory("选择要透视的目录");
     if (dir) {
       runExplorerScan(dir);
+    }
+  };
+
+  const handlePickLargeRoot = async () => {
+    const dir = await pickDirectory("选择大文件查找范围");
+    if (dir) {
+      setLargeRootPath(dir);
+      runLargeScan(largeMinMb, dir);
     }
   };
 
@@ -429,6 +470,32 @@ export default function App() {
                 onScan={() => runDevScan()}
                 onReveal={handleReveal}
                 onAskAi={(p) => setAiTargetPath(p)}
+                onRequestClean={handleRequestClean}
+              />
+            )}
+            {activeTab === "large" && (
+              <LargeFilesView
+                report={largeReport}
+                loading={largeLoading}
+                minSizeMb={largeMinMb}
+                rootPath={largeRootPath}
+                homeDir={overview?.homeDir}
+                onChangeMinSizeMb={(mb) => {
+                  setLargeMinMb(mb);
+                  runLargeScan(mb);
+                }}
+                onPickRoot={handlePickLargeRoot}
+                onResetRoot={() => {
+                  setLargeRootPath(undefined);
+                  runLargeScan(largeMinMb, null);
+                }}
+                onScan={() => runLargeScan()}
+                onReveal={handleReveal}
+                onAskAi={(p) => setAiTargetPath(p)}
+                onOpenInExplorer={(dirPath) => {
+                  setActiveTab("explorer");
+                  runExplorerScan(dirPath);
+                }}
                 onRequestClean={handleRequestClean}
               />
             )}

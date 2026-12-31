@@ -7,8 +7,8 @@ use rayon::prelude::*;
 use walkdir::WalkDir;
 
 use crate::models::{
-    CleanupItem, ExplorerEntry, ExplorerReport, RecentDirSummary, RecentFileEntry,
-    RecentGrowthReport, SafetyLevel,
+    CleanupItem, ExplorerEntry, ExplorerReport, LargeDirEntry, LargeFileEntry, LargeItemsReport,
+    RecentDirSummary, RecentFileEntry, RecentGrowthReport, SafetyLevel,
 };
 use crate::safety::is_protected_path;
 
@@ -527,4 +527,270 @@ pub fn scan_project_build_artifacts(roots: &[PathBuf]) -> Vec<CleanupItem> {
 
     items.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
     items
+}
+
+fn classify_file_category(ext: &str, name_lower: &str) -> &'static str {
+    match ext {
+        "dmg" | "pkg" | "iso" | "ipa" | "apk" | "apks" | "aab" | "msi" | "exe" | "deb" | "rpm" => {
+            "安装包与镜像"
+        }
+        "zip" | "tar" | "gz" | "tgz" | "bz2" | "xz" | "7z" | "rar" | "zst" => "压缩归档",
+        "mp4" | "mov" | "mkv" | "avi" | "webm" | "flv" | "mp3" | "wav" | "flac" | "psd"
+        | "raw" | "heic" | "png" | "jpg" | "jpeg" => "视频与媒体",
+        "qcow2" | "vmdk" | "vhdx" | "vdi" | "img" | "a" | "rlib" | "dylib" | "so" | "dll"
+        | "jar" | "aar" | "dex" | "wasm" | "o" | "pdb" | "dsym" => "开发与虚拟磁盘",
+        "log" | "hprof" | "dmp" | "crash" | "ips" | "trace" | "perfetto-trace" => "日志与转储",
+        "sqlite" | "sqlite3" | "db" | "db-wal" | "parquet" | "csv" | "json" | "jsonl" => {
+            "数据与数据库"
+        }
+        _ => {
+            if name_lower.contains(".log.") || name_lower.starts_with("swapfile") {
+                "日志与转储"
+            } else {
+                "其他"
+            }
+        }
+    }
+}
+
+/// Single-pass parallel scan to locate both large files and hotspot large folders
+/// while strictly staying on a single filesystem (`st_dev`) and avoiding virtual mounts.
+pub fn scan_large_items(root: &Path, min_size_bytes: u64) -> Result<LargeItemsReport, String> {
+    let started = Instant::now();
+    if !root.exists() || !root.is_dir() {
+        return Err(format!("扫描目录不存在或不可访问: {}", root.display()));
+    }
+
+    #[cfg(unix)]
+    let root_dev = fs::symlink_metadata(root)
+        .map(|m| m.dev())
+        .map_err(|e| e.to_string())?;
+
+    let top_entries: Vec<PathBuf> = fs::read_dir(root)
+        .map_err(|e| format!("无法读取目录 {}: {}", root.display(), e))?
+        .filter_map(|e| e.ok().map(|entry| entry.path()))
+        .collect();
+
+    const MAX_DIR_DEPTH: usize = 4;
+
+    let partial_results: Vec<(Vec<LargeFileEntry>, HashMap<PathBuf, (u64, u64)>, u64)> = top_entries
+        .par_iter()
+        .map(|top| {
+            let mut local_files: Vec<LargeFileEntry> = Vec::new();
+            let mut local_dirs: HashMap<PathBuf, (u64, u64)> = HashMap::new();
+            let mut scanned_count = 0u64;
+
+            if is_virtual_excluded_path(top) {
+                return (local_files, local_dirs, 0);
+            }
+            let top_meta = match fs::symlink_metadata(top) {
+                Ok(m) => m,
+                Err(_) => return (local_files, local_dirs, 0),
+            };
+            #[cfg(unix)]
+            if !is_same_device(&top_meta, root_dev) {
+                return (local_files, local_dirs, 0);
+            }
+
+            if !top_meta.is_dir() {
+                let sz = metadata_physical_size(&top_meta);
+                scanned_count = 1;
+                if sz >= min_size_bytes {
+                    let name = top
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_default();
+                    let ext = top
+                        .extension()
+                        .map(|e| e.to_string_lossy().to_lowercase())
+                        .unwrap_or_default();
+                    let cat = classify_file_category(&ext, &name.to_lowercase()).to_string();
+                    local_files.push(LargeFileEntry {
+                        name,
+                        path: top.to_string_lossy().to_string(),
+                        parent_dir: root.to_string_lossy().to_string(),
+                        size_bytes: sz,
+                        modified_at_epoch: metadata_modified_epoch(&top_meta),
+                        extension: ext,
+                        file_category: cat,
+                        protected: is_protected_path(top),
+                    });
+                }
+                return (local_files, local_dirs, scanned_count);
+            }
+
+            let walker = WalkDir::new(top)
+                .same_file_system(true)
+                .follow_links(false)
+                .into_iter()
+                .filter_entry(|e| !is_virtual_excluded_path(e.path()));
+
+            for entry in walker.filter_map(|e| e.ok()) {
+                if !entry.file_type().is_file() {
+                    continue;
+                }
+                let meta = match entry.metadata() {
+                    Ok(m) => m,
+                    Err(_) => continue,
+                };
+                let sz = metadata_physical_size(&meta);
+                scanned_count = scanned_count.saturating_add(1);
+
+                let fpath = entry.path();
+                if sz >= min_size_bytes {
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    let ext = fpath
+                        .extension()
+                        .map(|e| e.to_string_lossy().to_lowercase())
+                        .unwrap_or_default();
+                    let cat = classify_file_category(&ext, &name.to_lowercase()).to_string();
+                    let parent_dir = fpath
+                        .parent()
+                        .map(|p| p.to_string_lossy().to_string())
+                        .unwrap_or_default();
+                    local_files.push(LargeFileEntry {
+                        name,
+                        path: fpath.to_string_lossy().to_string(),
+                        parent_dir,
+                        size_bytes: sz,
+                        modified_at_epoch: metadata_modified_epoch(&meta),
+                        extension: ext,
+                        file_category: cat,
+                        protected: is_protected_path(fpath),
+                    });
+                }
+
+                // Accumulate size into ancestor directories up to MAX_DIR_DEPTH under root
+                if let Ok(rel) = fpath.strip_prefix(root) {
+                    let comps: Vec<_> = rel.components().collect();
+                    // Exclude the file itself; accumulate depths 1..=MAX_DIR_DEPTH
+                    let dir_depth = comps.len().saturating_sub(1).min(MAX_DIR_DEPTH);
+                    let mut acc = root.to_path_buf();
+                    for comp in comps.iter().take(dir_depth) {
+                        acc.push(comp.as_os_str());
+                        let slot = local_dirs.entry(acc.clone()).or_insert((0, 0));
+                        slot.0 = slot.0.saturating_add(sz);
+                        slot.1 = slot.1.saturating_add(1);
+                    }
+                }
+            }
+
+            (local_files, local_dirs, scanned_count)
+        })
+        .collect();
+
+    let mut large_files: Vec<LargeFileEntry> = Vec::new();
+    let mut all_dirs: HashMap<PathBuf, (u64, u64)> = HashMap::new();
+    let mut total_scanned_files = 0u64;
+
+    for (files, dirs_map, count) in partial_results {
+        large_files.extend(files);
+        total_scanned_files = total_scanned_files.saturating_add(count);
+        for (p, (sz, cnt)) in dirs_map {
+            let slot = all_dirs.entry(p).or_insert((0, 0));
+            slot.0 = slot.0.saturating_add(sz);
+            slot.1 = slot.1.saturating_add(cnt);
+        }
+    }
+
+    large_files.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
+    let total_large_files_bytes: u64 = large_files.iter().map(|f| f.size_bytes).sum();
+    large_files.truncate(200);
+
+    // Filter large dirs: keep dirs >= min_size_bytes, skip protected roots (e.g. ~/Documents, ~/Library)
+    // and skip wrapper parent dirs when a single child dir accounts for >= 95% of its size.
+    let eligible_dirs: HashMap<PathBuf, (u64, u64)> = all_dirs
+        .into_iter()
+        .filter(|(p, (sz, _))| *sz >= min_size_bytes && !is_protected_path(p))
+        .collect();
+
+    let mut max_child_size: HashMap<PathBuf, u64> = HashMap::new();
+    for (p, (sz, _)) in &eligible_dirs {
+        if let Some(parent) = p.parent() {
+            let entry = max_child_size.entry(parent.to_path_buf()).or_insert(0);
+            if *sz > *entry {
+                *entry = *sz;
+            }
+        }
+    }
+
+    let mut large_dirs: Vec<LargeDirEntry> = eligible_dirs
+        .into_iter()
+        .filter(|(p, (sz, _))| {
+            if let Some(&child_sz) = max_child_size.get(p) {
+                // Skip pure pass-through wrapper directory when one child already holds >= 95%
+                child_sz < sz.saturating_mul(95) / 100
+            } else {
+                true
+            }
+        })
+        .map(|(p, (sz, cnt))| {
+            let name = p
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let parent_dir = p
+                .parent()
+                .map(|parent| parent.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let depth = p
+                .strip_prefix(root)
+                .map(|rel| rel.components().count())
+                .unwrap_or(1);
+            let modified_at_epoch = fs::symlink_metadata(&p)
+                .map(|m| metadata_modified_epoch(&m))
+                .unwrap_or(0);
+            LargeDirEntry {
+                name,
+                path: p.to_string_lossy().to_string(),
+                parent_dir,
+                size_bytes: sz,
+                file_count: cnt,
+                modified_at_epoch,
+                depth,
+                protected: false,
+            }
+        })
+        .collect();
+
+    large_dirs.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
+    large_dirs.truncate(120);
+
+    Ok(LargeItemsReport {
+        root_path: root.to_string_lossy().to_string(),
+        min_size_bytes,
+        large_files,
+        large_dirs,
+        total_large_files_bytes,
+        total_scanned_files,
+        duration_ms: started.elapsed().as_millis() as u64,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scan_large_items_finds_large_files_and_dedups_wrapper_dirs() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("disk_sweep_large_test_{}", stamp));
+        let nested = root.join("wrapper").join("heavy_leaf");
+        fs::create_dir_all(&nested).unwrap();
+        let big_file = nested.join("video.mp4");
+        fs::write(&big_file, vec![1u8; 256 * 1024]).unwrap();
+
+        let report = scan_large_items(&root, 100 * 1024).unwrap();
+        assert_eq!(report.large_files.len(), 1);
+        assert_eq!(report.large_files[0].name, "video.mp4");
+        assert_eq!(report.large_files[0].file_category, "视频与媒体");
+        // wrapper should be deduplicated in favor of heavy_leaf
+        assert_eq!(report.large_dirs.len(), 1);
+        assert_eq!(report.large_dirs[0].name, "heavy_leaf");
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }

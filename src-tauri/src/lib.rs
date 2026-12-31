@@ -19,6 +19,7 @@ pub fn run() {
             commands::reveal_in_finder,
             commands::inspect_path_for_ai,
             commands::ask_ai_about_path,
+            commands::scan_large_files_and_dirs,
         ])
         .run(tauri::generate_context!())
         .expect("error while running DiskSweep");

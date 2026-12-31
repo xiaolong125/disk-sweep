@@ -9,6 +9,7 @@ import type {
   DevScanReport,
   DiskOverview,
   ExplorerReport,
+  LargeItemsReport,
   PathInspectionContext,
   RecentGrowthReport,
   SmartScanReport,
@@ -92,5 +93,15 @@ export async function askAiAboutPath(
       context,
       messages,
     },
+  });
+}
+
+export async function scanLargeFilesAndDirs(
+  minSizeMb: number,
+  rootPath?: string
+): Promise<LargeItemsReport> {
+  return invoke<LargeItemsReport>("scan_large_files_and_dirs", {
+    minSizeMb,
+    rootPath: rootPath ?? null,
   });
 }

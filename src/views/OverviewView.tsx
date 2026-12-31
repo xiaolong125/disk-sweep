@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowRight,
   Cpu,
+  FileSearch,
   FolderTree,
   HardDrive,
   RefreshCw,
@@ -194,7 +195,7 @@ export function OverviewView({
       </div>
 
       {/* Quick Action Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
         {[
           {
             tab: "smart" as NavTab,
@@ -209,6 +210,13 @@ export function OverviewView({
             desc: "Xcode、Gradle、Rust target、build、模拟器镜像",
             icon: Wrench,
             color: "text-violet-600 dark:text-violet-400 bg-violet-50 dark:bg-violet-950/40",
+          },
+          {
+            tab: "large" as NavTab,
+            title: "大文件查找",
+            desc: "快速揪出超大文件与热点大文件夹，一键定位或清理",
+            icon: FileSearch,
+            color: "text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/40",
           },
           {
             tab: "explorer" as NavTab,
